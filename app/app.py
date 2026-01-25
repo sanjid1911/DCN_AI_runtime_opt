@@ -19,9 +19,9 @@ Config.init_app()
 
 # Initialize FastAPI app
 app = FastAPI(
-    title="ACORD Data Extractor API",
+    title="DCN Ai",
     version=Config.VERSION,
-    description="ACORD PDF Data Extraction using AI"
+    description="DCN Ai - where we will build amazing AI powered applications",
 )
 
 # Add CORS middleware
@@ -44,11 +44,7 @@ async def root():
         "name": Config.APP_NAME,
         "version": Config.VERSION,
         "status": "running",
-        "endpoints": {
-            "extract": "POST /api/extract-acord",
-            "detect": "POST /api/detect-acord",
-            "health": "GET /health"
-        }
+        "message": "Welcome to DCN Ai Backend"
     }
 
 

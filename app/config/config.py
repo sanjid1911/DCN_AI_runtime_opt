@@ -20,8 +20,8 @@ class Config:
     
     # Application Configuration
     DEBUG = os.getenv('DEBUG', 'False').lower() == 'true'
-    APP_NAME = "Data Extractor API"
-    VERSION = "2.0.0"
+    APP_NAME = "DCN Ai"
+    VERSION = "1.0.0"
     
     # PDF Processing Settings
     PDF_DPI = int(os.getenv('PDF_DPI', 300))
