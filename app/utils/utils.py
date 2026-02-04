@@ -41,15 +41,22 @@ async def save_upload_file(file: UploadFile) -> Tuple[bool, str]:
         file_path = Config.UPLOAD_FOLDER / unique_filename
         
         # Save file
-        contents = await file.read()
-        
-        # Check file size
-        if len(contents) > Config.MAX_CONTENT_LENGTH:
-            max_size_mb = Config.MAX_CONTENT_LENGTH / (1024 * 1024)
-            return False, f"File too large. Maximum size is {max_size_mb:.1f}MB"
-        
-        with open(file_path, 'wb') as f:
-            f.write(contents)
+        # Stream file to disk to avoid loading entire content into memory
+        size_read = 0
+        chunk_size = 1024 * 1024  # 1MB
+        await file.seek(0)
+        with open(file_path, 'wb', buffering=chunk_size) as f:
+            while True:
+                chunk = await file.read(chunk_size)
+                if not chunk:
+                    break
+                size_read += len(chunk)
+                if size_read > Config.MAX_CONTENT_LENGTH:
+                    f.close()
+                    file_path.unlink(missing_ok=True)
+                    max_size_mb = Config.MAX_CONTENT_LENGTH / (1024 * 1024)
+                    return False, f"File too large. Maximum size is {max_size_mb:.1f}MB"
+                f.write(chunk)
         
         return True, str(file_path)
         

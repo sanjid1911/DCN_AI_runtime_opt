@@ -7,19 +7,37 @@ Returns exact field names and values with 100% accuracy.
 
 import logging
 from pathlib import Path
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, Union
 from pypdf import PdfReader
 
 # Suppress PyPDF warning messages about malformed PDFs
 logging.getLogger("pypdf").setLevel(logging.ERROR)
 
 
-def extract_form_fields(pdf_path: str | Path) -> Dict[str, Any]:
+def get_pdf_reader(pdf_path: str | Path) -> Optional[PdfReader]:
+    """
+    Create a PdfReader instance for the given PDF file.
+    
+    Args:
+        pdf_path: Path to the PDF file
+        
+    Returns:
+        PdfReader instance or None if file not found
+    """
+    pdf_path = Path(pdf_path)
+    if not pdf_path.exists():
+        return None
+    return PdfReader(str(pdf_path))
+
+
+def extract_form_fields(pdf_path: str | Path, reader: Optional[PdfReader] = None, cached_fields: Optional[Dict] = None) -> Dict[str, Any]:
     """
     Extract all form fields from a fillable PDF.
     
     Args:
         pdf_path: Path to the PDF file
+        reader: Optional pre-created PdfReader instance
+        cached_fields: Optional pre-fetched fields from reader.get_fields() to avoid duplicate call
         
     Returns:
         Dictionary with extraction results:
@@ -33,18 +51,23 @@ def extract_form_fields(pdf_path: str | Path) -> Dict[str, Any]:
     """
     pdf_path = Path(pdf_path)
     
-    if not pdf_path.exists():
-        return {
-            "success": False,
-            "field_count": 0,
-            "fields": {},
-            "checkboxes": {},
-            "error": f"PDF file not found: {pdf_path}"
-        }
+    # Use cached fields if provided, otherwise get from reader
+    if cached_fields is not None:
+        all_fields = cached_fields
+    else:
+        if reader is None:
+            if not pdf_path.exists():
+                return {
+                    "success": False,
+                    "field_count": 0,
+                    "fields": {},
+                    "checkboxes": {},
+                    "error": f"PDF file not found: {pdf_path}"
+                }
+            reader = PdfReader(str(pdf_path))
+        all_fields = reader.get_fields()
     
     try:
-        reader = PdfReader(str(pdf_path))
-        all_fields = reader.get_fields()
         
         if all_fields is None or len(all_fields) == 0:
             return {
@@ -138,24 +161,25 @@ def _clean_field_name(field_name: str) -> str:
     return cleaned
 
 
-def get_all_field_names(pdf_path: str | Path) -> list:
+def get_all_field_names(pdf_path: str | Path, reader: Optional[PdfReader] = None) -> list:
     """
     Get list of all form field names in a PDF.
     
     Args:
         pdf_path: Path to PDF file
+        reader: Optional pre-created PdfReader instance
         
     Returns:
         List of field names (sorted)
     """
-    result = extract_form_fields(pdf_path)
+    result = extract_form_fields(pdf_path, reader)
     if result["success"]:
         all_names = list(result["fields"].keys()) + list(result["checkboxes"].keys())
         return sorted(all_names)
     return []
 
 
-def extract_for_llama(pdf_path: str | Path) -> Dict[str, Any]:
+def extract_for_llama(pdf_path: str | Path, reader: Optional[PdfReader] = None, extraction_result: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """
     Extract form fields in a format ready for Llama processing.
     
@@ -164,11 +188,16 @@ def extract_for_llama(pdf_path: str | Path) -> Dict[str, Any]:
     
     Args:
         pdf_path: Path to PDF file
+        reader: Optional pre-created PdfReader instance
+        extraction_result: Optional pre-extracted form fields result
         
     Returns:
         Dictionary ready to send to Llama for organization
     """
-    result = extract_form_fields(pdf_path)
+    if extraction_result is None:
+        result = extract_form_fields(pdf_path, reader)
+    else:
+        result = extraction_result
     
     if not result["success"]:
         return {
@@ -196,13 +225,14 @@ def extract_for_llama(pdf_path: str | Path) -> Dict[str, Any]:
     }
 
 
-def has_extractable_text(pdf_path: str | Path, min_chars: int = 100) -> bool:
+def has_extractable_text(pdf_path: str | Path, min_chars: int = 100, reader: Optional[PdfReader] = None) -> bool:
     """
     Check if a PDF has extractable text (not scanned/image-only).
     
     Args:
         pdf_path: Path to PDF file
         min_chars: Minimum characters to consider PDF as text-based
+        reader: Optional pre-created PdfReader instance
         
     Returns:
         True if PDF has extractable text, False if likely scanned
@@ -210,7 +240,9 @@ def has_extractable_text(pdf_path: str | Path, min_chars: int = 100) -> bool:
     pdf_path = Path(pdf_path)
     
     try:
-        reader = PdfReader(str(pdf_path))
+        if reader is None:
+            reader = PdfReader(str(pdf_path))
+        
         total_text = ""
         
         for page in reader.pages[:3]:  # Check first 3 pages
@@ -226,13 +258,14 @@ def has_extractable_text(pdf_path: str | Path, min_chars: int = 100) -> bool:
         return False
 
 
-def extract_text_content(pdf_path: str | Path) -> Dict[str, Any]:
+def extract_text_content(pdf_path: str | Path, reader: Optional[PdfReader] = None) -> Dict[str, Any]:
     """
     Extract plain text content from a text-based PDF using PyPDF.
     Does NOT use OCR - only works on PDFs with selectable text.
     
     Args:
         pdf_path: Path to PDF file
+        reader: Optional pre-created PdfReader instance
         
     Returns:
         Dictionary with extraction results:
@@ -247,18 +280,19 @@ def extract_text_content(pdf_path: str | Path) -> Dict[str, Any]:
     """
     pdf_path = Path(pdf_path)
     
-    if not pdf_path.exists():
-        return {
-            "success": False,
-            "text": "",
-            "pages": [],
-            "page_count": 0,
-            "extraction_method": "pypdf",
-            "error": f"PDF file not found: {pdf_path}"
-        }
+    if reader is None:
+        if not pdf_path.exists():
+            return {
+                "success": False,
+                "text": "",
+                "pages": [],
+                "page_count": 0,
+                "extraction_method": "pypdf",
+                "error": f"PDF file not found: {pdf_path}"
+            }
+        reader = PdfReader(str(pdf_path))
     
     try:
-        reader = PdfReader(str(pdf_path))
         pages_text = []
         full_text = ""
         

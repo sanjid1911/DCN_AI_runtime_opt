@@ -7,6 +7,18 @@ from openai import OpenAI
 from app.config.config import Config
 
 
+# Module-level client for connection reuse
+_shared_client: Optional[OpenAI] = None
+
+
+def _get_shared_client(api_key: str) -> OpenAI:
+    """Get or create shared OpenAI client for connection reuse"""
+    global _shared_client
+    if _shared_client is None:
+        _shared_client = OpenAI(api_key=api_key)
+    return _shared_client
+
+
 class OpenAIService:
     """Service for interacting with OpenAI API (GPT-4-turbo)"""
     
@@ -25,7 +37,8 @@ class OpenAIService:
         if not self.api_key:
             raise ValueError("OPENAI_API_KEY is not configured")
         
-        self.client = OpenAI(api_key=self.api_key)
+        # Reuse shared client for connection pooling
+        self.client = _get_shared_client(self.api_key)
     
     def chat_completion(
         self,
@@ -169,8 +182,8 @@ CRITICAL RULES:
             
             response_text = response.choices[0].message.content
             
-            # Parse JSON response
-            extracted_data = self._parse_json_response(response_text)
+            # Parse JSON response - strict mode guarantees valid JSON
+            extracted_data = json.loads(response_text)
             
             return {
                 "success": True,
@@ -192,37 +205,9 @@ CRITICAL RULES:
     
     @staticmethod
     def _parse_json_response(response_text: str) -> Dict[str, Any]:
-        """Parse JSON from response text, handling markdown code blocks"""
-        # Try direct JSON parsing first
-        try:
-            return json.loads(response_text)
-        except json.JSONDecodeError:
-            pass
-        
-        # Try to extract JSON from markdown code blocks
-        if "```json" in response_text:
-            json_start = response_text.find("```json") + 7
-            json_end = response_text.find("```", json_start)
-            if json_end > json_start:
-                json_str = response_text[json_start:json_end].strip()
-                try:
-                    return json.loads(json_str)
-                except json.JSONDecodeError:
-                    pass
-        
-        # Try to extract any JSON object
-        if "{" in response_text:
-            json_start = response_text.find("{")
-            json_end = response_text.rfind("}") + 1
-            if json_end > json_start:
-                json_str = response_text[json_start:json_end]
-                try:
-                    return json.loads(json_str)
-                except json.JSONDecodeError:
-                    pass
-        
-        # If all else fails, return the text as is
-        return {"extracted_text": response_text}
+        """Parse JSON from response text - used only for non-strict mode responses"""
+        # With response_format=json_object, response is guaranteed valid JSON
+        return json.loads(response_text)
 
 
 # Singleton instance

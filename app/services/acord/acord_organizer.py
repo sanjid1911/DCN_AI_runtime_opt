@@ -12,6 +12,37 @@ from typing import Dict, Any, Optional
 from app.services.ai.openai_service import get_openai_service
 
 
+# Module-level cache for field mappings (loaded once)
+_cached_mappings: Optional[Dict[str, Any]] = None
+_cached_system_prompt: Optional[str] = None
+_organizer_instance: Optional['AcordOrganizer'] = None
+
+
+def _get_cached_mappings(mappings_path: Path) -> Dict[str, Any]:
+    """Get cached field mappings, loading from disk only once"""
+    global _cached_mappings
+    if _cached_mappings is None:
+        try:
+            if mappings_path.exists():
+                with open(mappings_path, 'r', encoding='utf-8') as f:
+                    _cached_mappings = json.load(f)
+            else:
+                print(f"Warning: Mappings file not found at {mappings_path}")
+                _cached_mappings = {}
+        except Exception as e:
+            print(f"Error loading mappings: {e}")
+            _cached_mappings = {}
+    return _cached_mappings
+
+
+def get_acord_organizer() -> 'AcordOrganizer':
+    """Get or create singleton AcordOrganizer instance"""
+    global _organizer_instance
+    if _organizer_instance is None:
+        _organizer_instance = AcordOrganizer()
+    return _organizer_instance
+
+
 class AcordOrganizer:
     """Organizes extracted ACORD form data using GPT-4-turbo with explicit mappings"""
     
@@ -27,21 +58,42 @@ class AcordOrganizer:
             mappings_path = Path(__file__).parent.parent.parent / "constants" / "acord_field_mappings.json"
         
         self.mappings_path = Path(mappings_path)
-        self.mappings_data = self._load_mappings()
+        # Use cached mappings instead of loading from disk each time
+        self.mappings_data = _get_cached_mappings(self.mappings_path)
         self.openai_service = get_openai_service()
+        # Cache the system prompt
+        self._system_prompt = self._build_system_prompt()
     
-    def _load_mappings(self) -> Dict[str, Any]:
-        """Load field mappings from JSON file"""
-        try:
-            if self.mappings_path.exists():
-                with open(self.mappings_path, 'r', encoding='utf-8') as f:
-                    return json.load(f)
-            else:
-                print(f"Warning: Mappings file not found at {self.mappings_path}")
-                return {}
-        except Exception as e:
-            print(f"Error loading mappings: {e}")
-            return {}
+    def _build_system_prompt(self) -> str:
+        """
+        Build the system prompt with static schema and rules (cached).
+        
+        Returns:
+            System prompt string with schema and instructions
+        """
+        global _cached_system_prompt
+        if _cached_system_prompt is not None:
+            return _cached_system_prompt
+        
+        target_schema = self.mappings_data.get("targetSchema", {})
+        instructions = self.mappings_data.get("promptInstructions", "")
+        
+        _cached_system_prompt = f"""You are an expert at organizing ACORD insurance form data. Return ONLY valid JSON with no additional text or explanation.
+
+{instructions}
+
+TARGET SCHEMA (output must match this structure exactly):
+{json.dumps(target_schema, indent=2)}
+
+INSTRUCTIONS:
+1. Map the raw fields to the target schema using the provided mappings
+2. For address fields, combine multiple address lines into a single complete address string
+3. For checkbox fields, use "Yes" or "No"
+4. For missing fields, use null
+5. Return ONLY the JSON object matching the target schema structure
+6. Do NOT include any explanation or text outside the JSON"""
+        
+        return _cached_system_prompt
     
     def organize(self, raw_fields: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -60,20 +112,20 @@ class AcordOrganizer:
                 "organized_data": {}
             }
         
-        # Build the prompt with mappings
-        prompt = self._build_prompt(raw_fields)
+        # Build the user prompt with only relevant data and filtered mappings
+        user_prompt = self._build_user_prompt(raw_fields)
         
         try:
-            # Call OpenAI API
+            # Call OpenAI API with cached system prompt
             response = self.openai_service.chat_completion(
                 messages=[
                     {
                         "role": "system",
-                        "content": "You are an expert at organizing ACORD insurance form data. Return ONLY valid JSON with no additional text or explanation."
+                        "content": self._system_prompt
                     },
                     {
                         "role": "user",
-                        "content": prompt
+                        "content": user_prompt
                     }
                 ],
                 temperature=0,
@@ -87,8 +139,8 @@ class AcordOrganizer:
                     "organized_data": {}
                 }
             
-            # Parse the response
-            organized_data = self._parse_response(response.get("content", ""))
+            # Parse the response - strict JSON mode guarantees valid JSON
+            organized_data = json.loads(response.get("content", "{}"))
             
             return {
                 "success": True,
@@ -103,25 +155,32 @@ class AcordOrganizer:
                 "organized_data": {}
             }
     
-    def _build_prompt(self, raw_fields: Dict[str, Any]) -> str:
+    def _build_user_prompt(self, raw_fields: Dict[str, Any]) -> str:
         """
-        Build the prompt for GPT-4-turbo with target schema and mappings.
+        Build the user prompt with only extracted data and relevant mappings.
+        Schema and rules are in the system prompt.
         
         Args:
             raw_fields: Dictionary of raw PDF field names and values
             
         Returns:
-            Prompt string for GPT-4-turbo
+            User prompt string with data and filtered mappings only
         """
-        target_schema = self.mappings_data.get("targetSchema", {})
         field_mappings = self.mappings_data.get("fieldMappings", {})
-        instructions = self.mappings_data.get("promptInstructions", "")
         
-        # Build mappings text
-        mappings_text = "\n".join([
-            f"  {pdf_field} → {schema_path}"
-            for pdf_field, schema_path in field_mappings.items()
-        ])
+        # Filter mappings to only include fields that exist in raw_fields
+        raw_field_names_lower = {k.lower(): k for k in raw_fields.keys()}
+        relevant_mappings = []
+        
+        for pdf_field, schema_path in field_mappings.items():
+            # Check if this mapping's PDF field exists in raw fields (case-insensitive partial match)
+            pdf_field_lower = pdf_field.lower()
+            for raw_lower, raw_original in raw_field_names_lower.items():
+                if pdf_field_lower in raw_lower or raw_lower in pdf_field_lower:
+                    relevant_mappings.append(f"  {pdf_field} → {schema_path}")
+                    break
+        
+        mappings_text = "\n".join(relevant_mappings) if relevant_mappings else "  (Use field names to infer schema paths)"
         
         # Build raw data text (only non-null values)
         raw_data_items = []
@@ -130,32 +189,18 @@ class AcordOrganizer:
                 raw_data_items.append(f'  "{key}": "{value}"')
         raw_data_text = "{\n" + ",\n".join(raw_data_items) + "\n}"
         
-        prompt = f"""{instructions}
-
-TARGET SCHEMA (output must match this structure exactly):
-{json.dumps(target_schema, indent=2)}
-
-KNOWN FIELD MAPPINGS (PDF field name → schema path):
+        return f"""RELEVANT FIELD MAPPINGS (PDF field name → schema path):
 {mappings_text}
 
 RAW EXTRACTED DATA FROM PDF:
 {raw_data_text}
 
-INSTRUCTIONS:
-1. Map the raw fields to the target schema using the known mappings
-2. For fields with multiple address components, combine them into a single address string
-3. For checkbox fields, use "Yes" or "No"
-4. For missing fields, use null
-5. Return ONLY the JSON object matching the target schema structure
-6. Do NOT include any explanation or text outside the JSON
-
 Return the organized JSON now:"""
-
-        return prompt
     
     def _parse_response(self, response: str) -> Dict[str, Any]:
         """
         Parse GPT-4-turbo response to extract JSON.
+        With strict JSON mode, response is guaranteed valid JSON.
         
         Args:
             response: Raw response from GPT-4-turbo
@@ -165,36 +210,7 @@ Return the organized JSON now:"""
         """
         if not response:
             return {}
-        
-        # Try to extract JSON from the response
-        response = response.strip()
-        
-        # If response starts with ```json, extract the JSON block
-        if "```json" in response:
-            start = response.find("```json") + 7
-            end = response.find("```", start)
-            if end > start:
-                response = response[start:end].strip()
-        elif "```" in response:
-            start = response.find("```") + 3
-            end = response.find("```", start)
-            if end > start:
-                response = response[start:end].strip()
-        
-        # Try to parse as JSON
-        try:
-            return json.loads(response)
-        except json.JSONDecodeError:
-            # Try to find JSON object in the response
-            start = response.find("{")
-            end = response.rfind("}") + 1
-            if start >= 0 and end > start:
-                try:
-                    return json.loads(response[start:end])
-                except json.JSONDecodeError:
-                    pass
-        
-        return {}
+        return json.loads(response.strip())
 
 
 def organize_acord_data(raw_fields: Dict[str, Any], mappings_path: Optional[str] = None) -> Dict[str, Any]:

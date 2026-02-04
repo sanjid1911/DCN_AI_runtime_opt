@@ -17,6 +17,7 @@ from app.utils.utils import (
 )
 from app.services.acord.acord_pipeline import AcordExtractionPipeline
 from app.services.acord.acord_detector import detect_acord_form
+from app.services.pypdf_extractor import get_pdf_reader
 from app.modules.universal.universal_extractor import get_universal_extractor
 
 
@@ -45,16 +46,19 @@ class ExtractionService:
             # Get file info
             file_info = get_file_info(pdf_path)
             
-            # Detect if this is an ACORD form
-            detection = detect_acord_form(pdf_path)
+            # Create single PdfReader instance for reuse
+            reader = get_pdf_reader(pdf_path)
+            
+            # Detect if this is an ACORD form (using shared reader)
+            detection = detect_acord_form(pdf_path, reader)
             is_acord = detection.get("is_acord", False) and detection.get("is_fillable", False)
             
             print(f"ACORD Detection: is_acord={is_acord}, confidence={detection.get('confidence')}")
             
             if is_acord:
-                # Use ACORD pipeline
+                # Use ACORD pipeline - pass detection result and reader to avoid duplicate work
                 print("Using ACORD extraction pipeline")
-                result = self.pipeline.process(pdf_path)
+                result = self.pipeline.process(pdf_path, detection=detection, reader=reader)
                 
                 response = {
                     "success": result.get("success", False),
@@ -109,8 +113,11 @@ class ExtractionService:
         # Get file info
         file_info = get_file_info(pdf_path)
         
-        # Process through ACORD pipeline
-        result = self.pipeline.process(pdf_path)
+        # Create single PdfReader instance for reuse
+        reader = get_pdf_reader(pdf_path)
+        
+        # Process through ACORD pipeline with shared reader
+        result = self.pipeline.process(pdf_path, reader=reader)
         
         # Build response
         response = {
@@ -145,6 +152,8 @@ class ExtractionService:
         # Detect ACORD form
         result = detect_acord_form(pdf_path)
         result["filename"] = file.filename
+        # Remove internal fields from response
+        result.pop("fields", None)
         
         return True, result, pdf_path
     

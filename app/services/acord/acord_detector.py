@@ -6,7 +6,7 @@ and ACORD-specific field naming patterns.
 """
 
 from pathlib import Path
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, List
 from pypdf import PdfReader
 
 
@@ -28,12 +28,13 @@ ACORD_FIELD_PATTERNS = [
 ]
 
 
-def detect_acord_form(pdf_path: str | Path) -> Dict[str, Any]:
+def detect_acord_form(pdf_path: str | Path, reader: Optional[PdfReader] = None) -> Dict[str, Any]:
     """
     Detect if a PDF is a fillable ACORD form.
     
     Args:
         pdf_path: Path to the PDF file
+        reader: Optional pre-created PdfReader instance
         
     Returns:
         Dictionary with detection results:
@@ -44,23 +45,26 @@ def detect_acord_form(pdf_path: str | Path) -> Dict[str, Any]:
             "acord_pattern_matches": int,  # How many ACORD patterns matched
             "confidence": str,        # "high", "medium", "low", "none"
             "detected_form_type": str # e.g., "ACORD 25", "Unknown"
+            "fields": dict            # Raw fields for reuse
         }
     """
     pdf_path = Path(pdf_path)
     
-    if not pdf_path.exists():
-        return {
-            "is_fillable": False,
-            "is_acord": False,
-            "field_count": 0,
-            "acord_pattern_matches": 0,
-            "confidence": "none",
-            "detected_form_type": "File not found",
-            "error": f"PDF file not found: {pdf_path}"
-        }
+    if reader is None:
+        if not pdf_path.exists():
+            return {
+                "is_fillable": False,
+                "is_acord": False,
+                "field_count": 0,
+                "acord_pattern_matches": 0,
+                "confidence": "none",
+                "detected_form_type": "File not found",
+                "fields": None,
+                "error": f"PDF file not found: {pdf_path}"
+            }
+        reader = PdfReader(str(pdf_path))
     
     try:
-        reader = PdfReader(str(pdf_path))
         fields = reader.get_fields()
         
         if fields is None or len(fields) == 0:
@@ -70,7 +74,8 @@ def detect_acord_form(pdf_path: str | Path) -> Dict[str, Any]:
                 "field_count": 0,
                 "acord_pattern_matches": 0,
                 "confidence": "none",
-                "detected_form_type": "Not a fillable PDF"
+                "detected_form_type": "Not a fillable PDF",
+                "fields": None
             }
         
         field_count = len(fields)
@@ -110,7 +115,8 @@ def detect_acord_form(pdf_path: str | Path) -> Dict[str, Any]:
             "acord_pattern_matches": pattern_matches,
             "confidence": confidence,
             "detected_form_type": detected_form_type,
-            "matched_patterns": matched_patterns
+            "matched_patterns": matched_patterns,
+            "fields": fields
         }
         
     except Exception as e:
@@ -121,6 +127,7 @@ def detect_acord_form(pdf_path: str | Path) -> Dict[str, Any]:
             "acord_pattern_matches": 0,
             "confidence": "none",
             "detected_form_type": "Error reading PDF",
+            "fields": None,
             "error": str(e)
         }
 
@@ -158,15 +165,16 @@ def _detect_acord_form_type(field_names: list) -> str:
     return "ACORD Form (type undetermined)"
 
 
-def is_fillable_acord(pdf_path: str | Path) -> bool:
+def is_fillable_acord(pdf_path: str | Path, reader: Optional[PdfReader] = None) -> bool:
     """
     Quick check if PDF is a fillable ACORD form.
     
     Args:
         pdf_path: Path to PDF file
+        reader: Optional pre-created PdfReader instance
         
     Returns:
         True if fillable ACORD form with high/medium confidence
     """
-    result = detect_acord_form(pdf_path)
+    result = detect_acord_form(pdf_path, reader)
     return result["is_fillable"] and result["is_acord"] and result["confidence"] in ["high", "medium"]
